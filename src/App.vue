@@ -1,160 +1,35 @@
 <script setup lang="ts">
 /**
- * 第 1 步：Schema 驱动的动态渲染
- * 核心知识点：内容数据模型 · 动态组件 · 编辑/运行时分离 · 向后兼容
+ * App.vue 现在是「编排层」：状态全部交给 Pinia，这里只负责把组件拼起来。
+ * 注意：模板里的变量名（schema/mode/selectedId…）保持原样，
+ * storeToRefs 解构出来后模板照旧能用，所以模板基本不用改。
  */
-import { ref, computed } from 'vue'
+import { storeToRefs } from 'pinia'
+import { useEditorStore } from './stores/editor'
 import BlockRenderer from './components/BlockRenderer.vue'
-import { BLOCK_LIBRARY, createBlock, migrateSchema, SCHEMA_VERSION } from './types/schema'
-import type { BlockType, PageSchema } from './types/schema'
-import { loadSchema, watchPersist } from './utils/storage'
 import LayerPanel from './components/LayerPanel.vue'
+import PropertyPanel from './components/PropertyPanel.vue'
+import { BLOCK_LIBRARY } from './types/schema'
+import type { BlockType } from './types/schema'
 
-// 一份初始 schema —— 这就是「内容的数据模型」，纯 JSON，可存储可传输
-const initialData = {
-  version: 0, // 故意用旧版本，演示迁移
-  blocks: [
-    { id: 'b1', type: 'heading', props: { text: '欢迎来到 BlockStudio', level: 1, color: '#f1f5f9' } },
-    { id: 'b2', type: 'text', props: { content: '这个页面的每一个元素，都由左侧 JSON 数据定义。试着添加一个块，观察数据如何变成界面。', fontSize: 15 } },
-    { id: 'b3', type: 'button', props: { label: '开始搭建', variant: 'primary' } }
-  ]
-}
+const store = useEditorStore()
 
-// migrateSchema 把 v0 数据升级到当前版本（补上 meta 字段）
-// shcema 是唯一数据源：整页内容都在这一个ref里。ref让它响应式 -- 改动它，所有用到它的模板自动更新
-// migrateSchema(initialData) 启动时就跑一遍迁移，把v0数据升级成带meta的v1
-// const schema = ref<PageSchema>(migrateSchema(initialData))
-// 改成：优先用本地保存的数据，没有则用初始数据
-const schema = ref<PageSchema>(migrateSchema(loadSchema() ?? initialData))
-// 持久化监听
-watchPersist(schema)
+// 状态用 storeToRefs 解构（保持响应式）；action 可以直接解构
+const {
+  schema, mode, selectedId, showData, leftTab,
+  dragSource, dropIndex, selectedBlock, schemaJson
+} = storeToRefs(store)
 
-// 当前模式：edit 编辑器 / runtime 运行时
-const mode = ref<'edit' | 'runtime'>('edit')
-const selectedId = ref<string | null>(null)
-const showData = ref(true)
+// aciton直接解构
+const {
+  selectBlock, setMode, addBlock, removeBlock,
+  handleLibraryDragStart, handleBlockDragStart,
+  handleCanvasDragOver, handleDragOver, handleDrop,
+  handleCanvasDrop, resetDrag, isDragging
+} = store
 
-// 左栏双身份：组件库 / 图层树（成熟搭建器的经典空间复用做法）
-const leftTab = ref<'library' | 'layers'>('library')
-
-// JSON 预览（响应式：schema 一变，这里自动更新）
-// computed把schema序列化格式化JSON（JSON.stringify的第二个参数是repacer，第三个参数是缩进空格数）
-const schemaJson = computed(() => JSON.stringify(schema.value, null, 2))
-
-function addBlock(type: BlockType) {
-  const block = createBlock(type) // 用工厂造块
-  // push是可变写法，简单直观；但配合undo/redo快照，要在addBlock最开头执行saveSnapshot，在修改数据之前保存上一版，推荐不可变写法（filter/map/concat/解构赋值）更安全
-  schema.value.blocks.push(block) // 放到schema里
-  selectedId.value = block.id // 新块自动选中
-}
-
-function removeBlock(id: string) {
-  // 在Vue响应式里，数组替换可以触发响应更新；如果用splice也能删，但filter这种写法更偏向不可变更新思路（适合配合快照、撤销重做，不容易踩引用坑）
-  schema.value.blocks = schema.value.blocks.filter((b) => b.id !== id) // 替换数组
-  if (selectedId.value === id) selectedId.value = null
-}
-
-/**
- * DgragSource 是拖拽源的类型，左侧组件库和画布上已有块都可以拖拽，是判别联合类型
- * | kind: 'library' // 从左侧组件库拖出来的新块，type记录块类型
- */
-type DragSource = | { kind: 'library'; type: BlockType } // 从左侧组件库拖出来的
-  | { kind: 'block'; index: number } // 画布上已有的块拖动
-
-const dragSource = ref<DragSource | null>(null) // 当前拖拽源，null表示没有拖拽 
-const dropIndex = ref<number | null>(null) // 当前拖拽目标的插入位置，null表示没有拖拽目标
-
-/** 组件库的项开始被拖 */
-function handleLibraryDragStart(type: BlockType, e: DragEvent) {
-  dragSource.value = { kind: 'library', type }
-  // dataTransfer是原生拖拽对象
-  if (e.dataTransfer) {
-    e.dataTransfer.effectAllowed = 'copy' // 光标显示“复制”图标
-    e.dataTransfer.setData('text/plain', type) // Firefox要求设置数据才能拖拽。这里存的是纯文本，后续drop事件里可以通过getData('text/plain')拿到
-  }
-}
-
-/** 画布上的块 / 图层的行开始被拖 */
-function handleBlockDragStart(index: number, e: DragEvent) {
-  dragSource.value = { kind: 'block', index }
-  if (e.dataTransfer) {
-    e.dataTransfer.effectAllowed = 'move' // 光标显示“移动”图标
-    e.dataTransfer.setData('text/plain', String(index)) // 存的是纯文本，后续drop事件里可以通过getData('text/plain')拿到
-  }
-}
-
-/** 画布空白处：插入位置 = 数组末尾 */
-function handleCanvasDragOver(e: DragEvent) {
-  // 只在事件目标是canvas本身时处理，避免覆盖块内部设置的dropIndex
-  if (e.currentTarget === e.target) {
-    dropIndex.value = schema.value.blocks.length // 插入位置 = 数组末尾
-  }
-}
-/**
- * 放下：根据来源执行“新建”或“重排”
- * @param index 插入到第几个位置
- * @param e 
- */
-function handleDrop(index: number, e?: DragEvent) {
-  e?.stopPropagation() // 阻止事件冒泡，避免触发canvas的drop，避免同一个操作被处理两次
-  e?.preventDefault() // 阻止浏览器默认行为（如打开链接、图片），避免页面跳转等
-  const src = dragSource.value
-  if (!src) {
-    resetDrag()
-    return
-  }
-  if (src.kind === 'library') {
-    // 场景A：从组件库拖入 -> 在index位置插入新块
-    const block = createBlock(src.type)
-    schema.value.blocks.splice(index, 0, block) // 插入到第几个位置
-    selectedId.value = block.id // 新块自动选中
-  } else if (src.kind === 'block') {
-    // 场景B：移动已有块 -> 删除原位置，插入到index位置
-    // 这个写法频繁更新，性能一般？
-    /* const block = schema.value.blocks[src.index]
-    schema.value.blocks.splice(src.index, 1) // 删除原位置
-    schema.value.blocks.splice(index, 0, block) // 插入到第几个位置 */
-
-    // 这个写法不会每次都更新，性能更好
-    const blocks = schema.value.blocks
-    const from = src.index
-
-    // 拖到自己身上，或拖到紧邻的下一格（位置其实没变），跳过
-    if (from === index || from + 1 === index) {
-      resetDrag()
-      return
-    }
-
-    const [moved] = blocks.splice(from, 1) // splice被删元素的数组
-    // 关键：从前往后拖时，取出后目标位置向左收缩一格，要减1
-    const target = from < index ? index - 1 : index
-    blocks.splice(target, 0, moved) // 插入到第几个位置
-    selectedId.value = moved.id // 新块自动选中
-  }
-
-  resetDrag()
-}
-
-/** 画布空白处放下 -> 插到末尾 */
-function handleCanvasDrop(e: DragEvent) {
-  handleDrop(schema.value.blocks.length, e)
-}
-
-/** 悬停在某个插入缝隙上：必须preventDefault，否则drop不触发 */
-function handleDragOver(index: number) {
-  dropIndex.value = index
-}
-
-/** 判断某块是否正在被拖（用于半透明反馈） */
-function isDragging(index: number): boolean {
-  return dragSource.value?.kind === 'block' && dragSource.value.index === index
-}
-
-/** 清理拖拽状态（dragend在拖拽取消时也会触发，必须清理） */
-function resetDrag() {
-  dragSource.value = null
-  dropIndex.value = null
-}
+// 保留一个类型引用，避免 TS 报未使用（模板里 v-for 的 item.type 会用到推断）
+type _BlockType = BlockType
 
 </script>
 
@@ -171,7 +46,7 @@ function resetDrag() {
       <div class="mode-switch" role="tablist" aria-label="模式切换">
         <!-- as const 让TS把数组识别为字面量元组，保证mode = m类型安全 -->
         <button v-for="m in (['edit', 'runtime'] as const)" :key="m" role="tab" :aria-selected="mode === m"
-          :class="{ active: mode === m }" @click="mode = m">
+          :class="{ active: mode === m }" @click="setMode(m)">
           {{ m === 'edit' ? '编辑器' : '运行时' }}
         </button>
       </div>
@@ -204,7 +79,7 @@ function resetDrag() {
         <!-- Tab 2：图层面板（哑组件，事件全部交回父组件处理） -->
         <section v-else>
           <LayerPanel :blocks="schema.blocks" :selected-id="selectedId" :drop-index="dropIndex"
-            @select="selectedId = $event" @remove="removeBlock" @dragstart="handleBlockDragStart" @dragend="resetDrag"
+            @select="selectBlock($event)" @remove="removeBlock" @dragstart="handleBlockDragStart" @dragend="resetDrag"
             @dragover="handleDragOver" @drop="handleDrop" />
         </section>
 
@@ -234,7 +109,7 @@ function resetDrag() {
               @dragstart="handleBlockDragStart(index, $event)" @dragend="resetDrag"
               @dragover.prevent="handleDragOver(index)" @drop="handleDrop(index, $event)">
               <BlockRenderer :block="block" :mode="mode" :selected="selectedId === block.id"
-                @select="selectedId = $event" />
+                @select="selectBlock($event)" />
               <button v-if="mode === 'edit'" class="remove-btn" @click="removeBlock(block.id)"
                 :aria-label="`删除${block.type}块`" title="删除">×</button>
             </div>
@@ -256,20 +131,21 @@ function resetDrag() {
       </main>
 
       <!-- 右栏：说明 -->
+      <!-- 右栏：属性面板（选中什么就改什么） -->
       <aside class="panel right-panel">
-        <h2>本步覆盖的概念</h2>
-        <ul class="concept-list">
-          <li><b>内容数据模型</b><span>Block 判别联合类型 + PageSchema</span></li>
-          <li><b>模式设计</b><span>version 字段 + 迁移函数</span></li>
-          <li><b>动态组件</b><span>注册表 + component :is</span></li>
-          <li><b>编辑/运行时分离</b><span>同一 schema，两种渲染外壳</span></li>
-          <li><b>向后兼容</b><span>v0 数据自动升级到 v1</span></li>
-        </ul>
-        <div class="tip">
-          <b>试试看</b>
-          <p>① 点左侧组件添加块 → 观察 JSON 变化<br />② 切换「运行时」→ 编辑外壳消失<br />③ 刷新页面 → 数据回到初始状态（第 2 步用 localStorage 持久化）</p>
+        <PropertyPanel />
+
+        <div class="concept-box">
+          <h2>本步覆盖的概念</h2>
+          <ul class="concept-list">
+            <li><b>复杂状态管理</b><span>Pinia：一份 store 统一 schema 与选中态</span></li>
+            <li><b>动态组件</b><span>字段配置表驱动属性表单</span></li>
+            <li><b>编辑/运行时分离</b><span>属性面板只在 edit 模式有意义</span></li>
+            <li><b>撤销重做铺垫</b><span>所有写操作收敛到 action</span></li>
+          </ul>
         </div>
       </aside>
+
     </div>
   </div>
 </template>
@@ -550,20 +426,41 @@ function resetDrag() {
 
 /* 左栏 Tab */
 .panel-tabs {
-  display: flex; gap: 4px; margin-bottom: 16px;
+  display: flex;
+  gap: 4px;
+  margin-bottom: 16px;
   border-bottom: 1px solid #334155;
 }
+
 .panel-tabs button {
-  flex: 1; padding: 8px; font-size: 13px; color: #94a3b8;
+  flex: 1;
+  padding: 8px;
+  font-size: 13px;
+  color: #94a3b8;
   border-bottom: 2px solid transparent;
 }
-.panel-tabs button.active { color: #a5b4fc; border-bottom-color: #6366f1; }
+
+.panel-tabs button.active {
+  color: #a5b4fc;
+  border-bottom-color: #6366f1;
+}
 
 /* 拖放插入指示线 + 拖拽反馈 */
 .drop-line {
-  height: 2px; margin: 3px 0; border-radius: 2px;
-  background: #6366f1; box-shadow: 0 0 8px rgba(99,102,241,.8);
+  height: 2px;
+  margin: 3px 0;
+  border-radius: 2px;
+  background: #6366f1;
+  box-shadow: 0 0 8px rgba(99, 102, 241, .8);
 }
-.block-row.dragging { opacity: .4; }
 
+.block-row.dragging {
+  opacity: .4;
+}
+
+.concept-box {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid #334155;
+}
 </style>
