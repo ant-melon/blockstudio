@@ -60,6 +60,12 @@ export const BLOCK_FIELDS: Record<BlockType, FieldSchema[]> = {
   image: [
     { key: 'src', label: '图片地址', type: 'text' },
     { key: 'alt', label: '替代文字', type: 'text' },
-    { key: 'width', label: '宽度（px）', type: 'number' }
+    { key: 'width', label: '宽度（px）', type: 'number' },
+    { key: 'loading', label: '加载方式', type: 'select',
+      options: [
+        { label: '懒加载（推荐）', value: 'lazy' },
+        { label: '立即加载', value: 'eager' }
+      ]
+    }
   ]
 }
