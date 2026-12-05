@@ -11,15 +11,39 @@ import LayerPanel from '../components/LayerPanel.vue'
 import PropertyPanel from '../components/PropertyPanel.vue'
 import { BLOCK_LIBRARY } from '../types/schema'
 import type { BlockType } from '../types/schema'
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted, watch } from 'vue'
 import HistoryPanel from '../components/HistoryPanel.vue'
-import { useRoute, RouterLink } from 'vue-router' // 新增：读：id、生成预览链接
+import { useRoute, useRouter, RouterLink } from 'vue-router' // 新增：读：id、生成预览链接
 
 const store = useEditorStore()
 
 const route = useRoute()
+const router = useRouter()
 // :id现在只作为链接标识，数据仍来自同一份localStorage schema
 const pageId = computed(() => String(route.params.id ?? 'demo'))
+
+// 路由变化（含首次进入）时加载对应页面；id不存在就回列表页
+watch(pageId, (id) => {
+  if (!store.hasPage(id)) {
+    router.replace({ name: 'pages' })
+    return
+  }
+  store.loadPage(id)
+}, { immediate: true }) // 组件刚挂载、watch初始化的时候，立刻跑一次回调，不用等pageId发生变化
+
+// 首次进入时加载默认页面
+onMounted(() => {
+  if (!store.hasPage(pageId.value)) {
+    router.replace({ name: 'pages' })
+    return
+  }
+  store.loadPage(pageId.value)
+})
+
+// 退出时保存页面
+/* onUnmounted(() => {
+  store.savePage(
+}) */
 
 // 状态用 storeToRefs 解构（保持响应式）；action 可以直接解构
 const {
@@ -34,7 +58,7 @@ const {
   handleLibraryDragStart, handleBlockDragStart,
   handleCanvasDragOver, handleDragOver, handleDrop,
   handleCanvasDrop, resetDrag, isDragging,
-  undo, redo, importSchema
+  undo, redo, importSchema, renamePage
 } = store
 
 // 路由是模式的唯一真相来源：进入 /edit/:id就把store的模式同步为edit
@@ -110,6 +134,9 @@ onUnmounted(() => {
           <button :disabled="!canRedo" @click="redo" title="重做 (⌘⇧Z / Ctrl+Y)">↷</button>
         </div>
         <div class="mode-switch" role="group" aria-label="视图切换">
+          <RouterLink class="back-link" :to="{ name: 'pages' }">
+            ← 页面列表
+          </RouterLink>
           <span class="mode-current">编辑器</span>
           <RouterLink class="mode-link" :to="{ name: 'view', params: { id: pageId } }">
             运行时预览 ↗
@@ -180,7 +207,8 @@ onUnmounted(() => {
       <!-- 中栏：画布 -->
       <main id="main-canvas" class="canvas-area">
         <div class="canvas-header">
-          <span>{{ schema.meta.title }}</span>
+          <input class="page-title-input" :value="schema.meta.title" aria-label="页面标题"
+            @input="renamePage(($event.target as HTMLInputElement).value)" />
           <span class="version-badge">schema v{{ schema.version }}</span>
         </div>
         <div class="canvas" @dragover.prevent="handleCanvasDragOver" @drop="handleCanvasDrop">
@@ -652,5 +680,36 @@ onUnmounted(() => {
 
 .import-btn input {
   display: none;
+}
+
+.back-link {
+  padding: 8px 18px;
+  border-radius: 6px;
+  color: #3589ff;
+  font-size: 13px;
+  color: var(--text-muted);
+  text-decoration: none;
+}
+
+.back-link:hover {
+  background: #164e9b;
+  color: #a5b4fc;
+}
+
+.page-title-input {
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 2px 6px;
+  min-width: 240px;
+}
+
+.page-title-input:hover,
+.page-title-input:focus {
+  border-color: var(--border);
+  outline: none;
 }
 </style>

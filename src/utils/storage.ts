@@ -1,50 +1,69 @@
 /**
- * 持久化工具：把 schema 存到 localStorage，实现"刷新不丢失"
+ * 持久化工具（第 6 步改造：单页 → 多页）
  *
- * 为什么单独抽一个文件？
- * - 存储逻辑与 UI 逻辑分离，App.vue 不会被琐事淹没
- * - 后续第 5 步要加数据校验、字段迁移，只需改这里
+ * 旧版只存一份 schema；现在存 Record<页面id, PageSchema>，
+ * 并把旧 key 里的数据迁移到 demo 页，保证之前编辑的内容不丢。
  */
-// type代表：这个导入仅仅是给TS类型检查用的，编译后不会出现在JS文件中
 import { watch, type Ref } from 'vue'
 import { migrateSchema, type PageSchema } from '../types/schema'
 
-// localStorage的key，加项目前缀避免和其他应用冲突
-const STORAGE_KEY = 'blockstudio:schema'
+const PAGES_KEY = 'blockstudio:pages'
+// 第 1~5 步用的单页 key，只用于一次性迁移
+const LEGACY_KEY = 'blockstudio:schema'
 
 /**
- * 启动时读取：从localStorage读取schema，并设置到store
- * @returns 解析并迁移后的PageSchema对象，或者null（首次访问，或者读取失败）
+ * 启动时读取所有页面。
+ * 每一页都单独过一遍 migrateSchema —— 外部数据（localStorage 可被手改）绝不信任。
  */
-export function loadSchema(): PageSchema | null {
-     // SSR环境（如Nuxt）没有localStorage
-    if (typeof localStorage === 'undefined') return null
-
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return null //首次访问。没有保存过
+export function loadPages(): Record<string, PageSchema> {
+    // SSR/非浏览器环境没有localStorage，直接返回空对象
+    if (typeof localStorage === 'undefined') return {}
 
     try {
-        // JSON.parse可能抛异常，收据被手动改坏等
-        const parsed = JSON.parse(raw)
-        // 复用第1步的迁移函数，老版本的数据会自动迁移到最新版本
-        return migrateSchema(parsed) // 迁移到最新版本
+        const raw = localStorage.getItem(PAGES_KEY)
+        if (raw) {
+            // 标记成unknown：解析出来的内容是不可信的，不能直接当成规范结构
+            const parsed: unknown = JSON.parse(raw)
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                // Object.create(null)：创建一个没有原型的空对象，页面 id 来自 URL/localStorage，避免 '__proto__' 之类的 key 改到原型
+                // 普通{}会继承Object.prototype，如果里面有 `__proto__`、`constructor` 这种 key，会有原型污染风险；这里用来安全存放页面 id 和页面数据。
+                const out: Record<string, PageSchema> = Object.create(null)
+                // Object.entries把对象变成[key, value]数组，循环遍历每一条页面
+                for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+                    out[id] = migrateSchema(value)
+                }
+                return out
+            }
+        }
+
+        // 旧数据兼容：把单页 schema 搬到 demo 下，然后删掉旧 key
+        const legacy = localStorage.getItem(LEGACY_KEY)
+        if (legacy) {
+            const out: Record<string, PageSchema> = Object.create(null)
+            out.demo = migrateSchema(JSON.parse(legacy))
+            localStorage.setItem(PAGES_KEY, JSON.stringify(out))
+            localStorage.removeItem(LEGACY_KEY)
+            return out
+        }
     } catch (error) {
-        console.warn('【BlockStudio】读取本地数据失败，使用默认数据', error)
-        return null // 安全降级，用初始数据
+        console.warn('[BlockStudio] 读取页面数据失败，使用默认数据', error)
     }
+    return {}
 }
 
-export function watchPersist(schema: Ref<PageSchema>) {
-    // 监听schema变化，并持久化到localStorage
-    watch(schema, 
-        (newSchema) => {
+/** 监听整个 pages 对象：任意页面的任意块变化都会落盘 */
+/** pages是Vue的响应式ref，里面保存的是[所有页面的字典]：key是页面id，value是页面schema */
+export function watchPersist(pages: Ref<Record<string, PageSchema>>) {
+    watch(
+        pages,
+        (value) => {
             try {
-                localStorage.setItem(STORAGE_KEY, JSON.stringify(newSchema))
+                localStorage.setItem(PAGES_KEY, JSON.stringify(value))
             } catch (error) {
-                // localStorage满了（通常5M），或者用户禁用localStorage（隐私模式下会抛错）
-                console.warn('【BlockStudio】保存本地数据失败', error)
+                // 容量满（约 5M）或隐私模式禁用存储时静默降级
+                console.warn('[BlockStudio] 保存页面数据失败', error)
             }
         },
-        { deep: true } // 深度监听，schema.blocks数组里每个块的props变化也会触发
-    )    // SSR环境（如Nuxt）没有localStorage
+        { deep: true }
+    )
 }
