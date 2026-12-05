@@ -43,7 +43,8 @@ function update(key: string, raw: string | number) {
   // 所以断言成 Record<string, unknown>，这样[key]动态访问就合法了
   const original = (block.props as Record<string, unknown>)[key]
   const value = typeof original === 'number' ? Number(raw) : raw
-  store.updateBlockProps(block.id, { [key]: value })
+  // 第 4 步：加第三个参数mergeKey -- 同一个块的同一个字段，800ms内连续输入合并为一步
+  store.updateBlockProps(block.id, { [key]: value }, `props:${block.id}:${key}`)
 }
 </script>
 
