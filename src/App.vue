@@ -11,13 +11,16 @@ import LayerPanel from './components/LayerPanel.vue'
 import PropertyPanel from './components/PropertyPanel.vue'
 import { BLOCK_LIBRARY } from './types/schema'
 import type { BlockType } from './types/schema'
+import { onMounted, onUnmounted } from 'vue'
+import HistoryPanel from './components/HistoryPanel.vue'
 
 const store = useEditorStore()
 
 // 状态用 storeToRefs 解构（保持响应式）；action 可以直接解构
 const {
   schema, mode, selectedId, showData, leftTab,
-  dragSource, dropIndex, selectedBlock, schemaJson
+  dragSource, dropIndex, selectedBlock, schemaJson,
+  history, cursor, canUndo, canRedo
 } = storeToRefs(store)
 
 // aciton直接解构
@@ -25,11 +28,35 @@ const {
   selectBlock, setMode, addBlock, removeBlock,
   handleLibraryDragStart, handleBlockDragStart,
   handleCanvasDragOver, handleDragOver, handleDrop,
-  handleCanvasDrop, resetDrag, isDragging
+  handleCanvasDrop, resetDrag, isDragging,
+  undo, redo
 } = store
 
 // 保留一个类型引用，避免 TS 报未使用（模板里 v-for 的 item.type 会用到推断）
 type _BlockType = BlockType
+
+function handleKeyDown(e: KeyboardEvent) {
+  const mod = e.metaKey || e.ctrlKey
+  if (!mod) return
+  const target = e.target as HTMLElement || null
+  if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
+
+  const key = e.key.toLowerCase()
+  if (key === 'z' && !e.shiftKey) {
+    e.preventDefault()
+    undo()
+  } else if (key === 'z' || (key === 'z' && e.shiftKey)) {
+    e.preventDefault()
+    redo()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', handleKeyDown)
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', handleKeyDown)
+})
 
 </script>
 
@@ -43,7 +70,14 @@ type _BlockType = BlockType
           <p>Schema 驱动的可视化搭建器 · 第 1 步</p>
         </div>
       </div>
-      <div class="mode-switch" role="tablist" aria-label="模式切换">
+      <div class="header-actions">
+        <!-- 第 4 步新增 -->
+        <div class="history-buttons" role="group" aria-label="撤销重做">
+          <button :disabled="!canUndo" @click="undo" title="撤销 (⌘Z / Ctrl+Z)">↶</button>
+          <button :disabled="!canRedo" @click="redo" title="重做 (⌘⇧Z / Ctrl+Y)">↷</button>
+        </div>
+        <div class="mode-switch" role="tablist" aria-label="模式切换">
+        </div>
         <!-- as const 让TS把数组识别为字面量元组，保证mode = m类型安全 -->
         <button v-for="m in (['edit', 'runtime'] as const)" :key="m" role="tab" :aria-selected="mode === m"
           :class="{ active: mode === m }" @click="setMode(m)">
@@ -58,9 +92,9 @@ type _BlockType = BlockType
       <aside class="panel left-panel">
         <!-- Tab 头：as const 保证 leftTab = t 的类型安全 -->
         <div class="panel-tabs" role="tablist" aria-label="左侧面板">
-          <button v-for="t in (['library', 'layers'] as const)" :key="t" role="tab" :aria-selected="leftTab === t"
-            :class="{ active: leftTab === t }" @click="leftTab = t">
-            {{ t === 'library' ? '组件库' : '图层' }}
+          <button v-for="t in (['library', 'layers', 'history'] as const)" :key="t" role="tab"
+            :aria-selected="leftTab === t" :class="{ active: leftTab === t }" @click="leftTab = t">
+            {{ { library: '组件库', layers: '图层', history: '历史' }[t] }}
           </button>
         </div>
 
@@ -77,10 +111,15 @@ type _BlockType = BlockType
         </section>
 
         <!-- Tab 2：图层面板（哑组件，事件全部交回父组件处理） -->
-        <section v-else>
+        <section v-else-if="leftTab === 'layers'">
           <LayerPanel :blocks="schema.blocks" :selected-id="selectedId" :drop-index="dropIndex"
             @select="selectBlock($event)" @remove="removeBlock" @dragstart="handleBlockDragStart" @dragend="resetDrag"
             @dragover="handleDragOver" @drop="handleDrop" />
+        </section>
+
+        <!-- Tab3: 操作历史 -->
+        <section v-else>
+          <HistoryPanel />
         </section>
 
         <!-- Schema 数据预览保持不变 -->
@@ -138,10 +177,11 @@ type _BlockType = BlockType
         <div class="concept-box">
           <h2>本步覆盖的概念</h2>
           <ul class="concept-list">
-            <li><b>复杂状态管理</b><span>Pinia：一份 store 统一 schema 与选中态</span></li>
-            <li><b>动态组件</b><span>字段配置表驱动属性表单</span></li>
-            <li><b>编辑/运行时分离</b><span>属性面板只在 edit 模式有意义</span></li>
-            <li><b>撤销重做铺垫</b><span>所有写操作收敛到 action</span></li>
+            <li><b>撤销/重做</b><span>快照 + 游标时间线，⌘Z / ⌘⇧Z</span></li>
+            <li><b>操作历史</b><span>commit 记录快照，可点击跳转任意一步</span></li>
+            <li><b>连续输入合并</b><span>mergeKey + 800ms 窗口，打字算一步</span></li>
+            <li><b>分叉语义</b><span>撤销后编辑，截断后面的 redo 记录</span></li>
+
           </ul>
         </div>
       </aside>
@@ -462,5 +502,39 @@ type _BlockType = BlockType
   margin-top: 28px;
   padding-top: 20px;
   border-top: 1px solid #334155;
+}
+
+/* 顶栏历史按钮 */
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.history-buttons {
+  display: flex;
+  gap: 2px;
+  background: #0f172a;
+  border-radius: 8px;
+  padding: 4px;
+}
+
+.history-buttons button {
+  width: 34px;
+  height: 30px;
+  border-radius: 6px;
+  color: #94a3b8;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.history-buttons button:hover:not(:disabled) {
+  background: #334155;
+  color: #a5b4fc;
+}
+
+.history-buttons button:disabled {
+  opacity: .3;
+  cursor: not-allowed;
 }
 </style>
