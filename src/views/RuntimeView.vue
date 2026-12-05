@@ -1,26 +1,34 @@
 <script setup lang="ts">
 /**
  * 运行时视图 —— 对应 /view/:id
- * 「编辑器和运行时分离」第一次真正落到 URL 上：
- * 同一份 schema，换个路由，就得到给最终用户看的纯内容页。
+ * 第 6 步：按 id 加载对应页面，id 不存在回列表页。
  */
-import { computed } from 'vue'
-import { useRoute, RouterLink } from 'vue-router'
+import { computed, watch } from 'vue'
+import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useEditorStore } from '../stores/editor'
 import BlockRenderer from '../components/BlockRenderer.vue'
 
 const store = useEditorStore()
 const route = useRoute()
+const router = useRouter()
 
-// 第 1 步：:id 只作为链接标识；数据仍来自同一份 localStorage schema
 const pageId = computed(() => String(route.params.id ?? 'demo'))
 
-// 同步切到运行时：BlockRenderer 会走「无编辑外壳」的分支
+// 先加载页面，再切运行时模式，避免首帧渲染到别的页面
+watch(pageId, (id) => {
+    if (!store.hasPage(id)) {
+        router.replace({ name: 'pages' })
+        return
+    }
+    store.loadPage(id)
+}, { immediate: true })
+
 store.setMode('runtime')
 
 const { schema, announcement } = storeToRefs(store)
 </script>
+
 
 <template>
     <div class="runtime">
@@ -28,6 +36,7 @@ const { schema, announcement } = storeToRefs(store)
         <div class="sr-only" role="status" aria-live="polite">{{ announcement }}</div>
 
         <header class="runtime-header">
+            <RouterLink class="edit-link" :to="{ name: 'pages' }">页面列表</RouterLink>
             <div>
                 <p class="eyebrow">BlockStudio · 运行时视图</p>
                 <h1>{{ schema.meta.title }}</h1>
