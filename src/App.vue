@@ -20,7 +20,7 @@ const store = useEditorStore()
 const {
   schema, mode, selectedId, showData, leftTab,
   dragSource, dropIndex, selectedBlock, schemaJson,
-  history, cursor, canUndo, canRedo
+  history, cursor, canUndo, canRedo, announcement
 } = storeToRefs(store)
 
 // aciton直接解构
@@ -29,23 +29,44 @@ const {
   handleLibraryDragStart, handleBlockDragStart,
   handleCanvasDragOver, handleDragOver, handleDrop,
   handleCanvasDrop, resetDrag, isDragging,
-  undo, redo
+  undo, redo, importSchema
 } = store
 
 // 保留一个类型引用，避免 TS 报未使用（模板里 v-for 的 item.type 会用到推断）
 type _BlockType = BlockType
 
+/** 导出当前 schema 为 JSON 文件 */
+function exportSchema() {
+  const blob = new Blob([JSON.stringify(schema.value, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = 'blockstudio-page.json'
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+/** 文件选择 → 读文本 → 交给 store 校验导入 */
+async function onImportFile(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  importSchema(await file.text())
+  input.value = ''   // 清空，允许重复导入同一文件
+}
+
 function handleKeyDown(e: KeyboardEvent) {
   const mod = e.metaKey || e.ctrlKey
   if (!mod) return
   const target = e.target as HTMLElement || null
+  // 焦点在输入框里时交给浏览器原生撤销，否则会撤销掉整个操作
   if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
 
   const key = e.key.toLowerCase()
   if (key === 'z' && !e.shiftKey) {
     e.preventDefault()
     undo()
-  } else if (key === 'z' || (key === 'z' && e.shiftKey)) {
+  } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
     e.preventDefault()
     redo()
   }
@@ -62,6 +83,9 @@ onUnmounted(() => {
 
 <template>
   <div class="studio">
+    <a href="#main-canvas" class="skip-link">跳到主画布</a>
+    <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ announcement }}</div>
+
     <header class="topbar">
       <div class="brand">
         <span class="logo">B</span>
@@ -127,13 +151,21 @@ onUnmounted(() => {
           <button class="section-toggle" @click="showData = !showData" :aria-expanded="showData">
             Schema 数据 <span>{{ showData ? '▾' : '▸' }}</span>
           </button>
+          <div class="data-actions">
+            <button @click="exportSchema">导出 JSON</button>
+            <label class="import-btn">
+              导入 JSON
+              <input type="file" accept="application/json,.json" @change="onImportFile" />
+            </label>
+          </div>
+
           <pre v-if="showData" class="json-view"><code>{{ schemaJson }}</code></pre>
         </section>
       </aside>
 
 
       <!-- 中栏：画布 -->
-      <main class="canvas-area">
+      <main id="main-canvas" class="canvas-area">
         <div class="canvas-header">
           <span>{{ schema.meta.title }}</span>
           <span class="version-badge">schema v{{ schema.version }}</span>
@@ -144,7 +176,8 @@ onUnmounted(() => {
             <!-- 插入指示线：画在这一行前面 -->
             <div v-if="dropIndex === index" class="drop-line" aria-hidden="true"></div>
 
-            <div class="block-row" :draggable="mode === 'edit'" :class="{ dragging: isDragging(index) }"
+            <div class="block-row" v-memo="[block, mode, block.id === selectedId, isDragging(index)]"
+              :draggable="mode === 'edit'" :class="{ dragging: isDragging(index) }"
               @dragstart="handleBlockDragStart(index, $event)" @dragend="resetDrag"
               @dragover.prevent="handleDragOver(index)" @drop="handleDrop(index, $event)">
               <BlockRenderer :block="block" :mode="mode" :selected="selectedId === block.id"
@@ -177,11 +210,10 @@ onUnmounted(() => {
         <div class="concept-box">
           <h2>本步覆盖的概念</h2>
           <ul class="concept-list">
-            <li><b>撤销/重做</b><span>快照 + 游标时间线，⌘Z / ⌘⇧Z</span></li>
-            <li><b>操作历史</b><span>commit 记录快照，可点击跳转任意一步</span></li>
-            <li><b>连续输入合并</b><span>mergeKey + 800ms 窗口，打字算一步</span></li>
-            <li><b>分叉语义</b><span>撤销后编辑，截断后面的 redo 记录</span></li>
-
+            <li><b>UGC 安全</b><span>safeUrl 白名单 + 插值转义 + 导入校验</span></li>
+            <li><b>可访问性</b><span>aria-live 播报 + skip link + 键盘导航</span></li>
+            <li><b>性能优化</b><span>v-memo + 不可变更新 + 图片懒加载</span></li>
+            <li><b>向后兼容</b><span>v0→v1→v2 逐级迁移 + 坏数据降级</span></li>
           </ul>
         </div>
       </aside>
@@ -536,5 +568,54 @@ onUnmounted(() => {
 .history-buttons button:disabled {
   opacity: .3;
   cursor: not-allowed;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 100;
+  padding: 8px 16px;
+  background: var(--primary);
+  color: #fff;
+  border-radius: 0 0 8px 0;
+}
+
+.skip-link:focus {
+  left: 0;
+}
+
+.data-actions {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.data-actions button,
+.import-btn {
+  flex: 1;
+  text-align: center;
+  padding: 6px 8px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.import-btn input {
+  display: none;
 }
 </style>
