@@ -78,6 +78,10 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   const mode = ref<'edit' | 'runtime'>('edit')
+
+  // 本次编辑会话是否有【未导出】的改动（用于确认离开）
+  // 注意它不是【未保存】 -- 数据已自动存进localStorage了
+  const isDirty = ref(false)
   const selectedId = ref<string | null>(null)
   const showData = ref(true)
   const leftTab = ref<'library' | 'layers' | 'history'>('library')
@@ -115,6 +119,8 @@ export const useEditorStore = defineStore('editor', () => {
   function commit(label: string, mergeKey?: string) {
     const h = histories.value[currentId.value]
     if (!h) return
+    // 任何一次改动都会让会话变脏
+    isDirty.value = true
     const now = Date.now()
     const c = cursors.value[currentId.value] ?? 0
     const atTip = c === h.length - 1
@@ -188,6 +194,10 @@ export const useEditorStore = defineStore('editor', () => {
   /** 由视图在路由变化时调用；返回 false 表示 id 不存在 */
   function loadPage(id: string): boolean {
     if (!hasPage(id)) return false
+    // 切换到别的页面 = 结束上一次编辑会话，脏标记重置
+    if (currentId.value !== id) {
+      isDirty.value = false
+    }
     currentId.value = id
     selectedId.value = null
     resetDrag()
@@ -195,6 +205,11 @@ export const useEditorStore = defineStore('editor', () => {
     lastMergeKey = null       // 切页后打断合并窗口，避免跨页输入被算成一步
     lastCommitAt = 0
     return true
+  }
+
+  /** 导出完成后 / 用户确认离开后调用，清掉脏标记 */
+  function markClean() {
+    isDirty.value = false
   }
 
   function createPage(title = '未命名页面'): string {
@@ -343,6 +358,6 @@ export const useEditorStore = defineStore('editor', () => {
     selectBlock, setMode, addBlock, removeBlock, updateBlockProps,
     handleLibraryDragStart, handleBlockDragStart, handleCanvasDragOver,
     handleDragOver, handleDrop, handleCanvasDrop, isDragging, resetDrag,
-    announcement, importSchema
+    announcement, importSchema, isDirty, markClean
   }
 })
