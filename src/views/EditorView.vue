@@ -13,7 +13,7 @@ import { BLOCK_LIBRARY } from '../types/schema'
 import type { BlockType } from '../types/schema'
 import { computed, onMounted, onUnmounted, watch } from 'vue'
 import HistoryPanel from '../components/HistoryPanel.vue'
-import { useRoute, useRouter, RouterLink } from 'vue-router' // 新增：读：id、生成预览链接
+import { useRoute, useRouter, RouterLink, onBeforeRouteLeave } from 'vue-router' // 新增：读：id、生成预览链接
 
 const store = useEditorStore()
 
@@ -49,7 +49,8 @@ onMounted(() => {
 const {
   schema, mode, selectedId, showData, leftTab,
   dragSource, dropIndex, selectedBlock, schemaJson,
-  history, cursor, canUndo, canRedo, announcement
+  history, cursor, canUndo, canRedo, announcement,
+  isDirty
 } = storeToRefs(store)
 
 // aciton直接解构
@@ -58,25 +59,52 @@ const {
   handleLibraryDragStart, handleBlockDragStart,
   handleCanvasDragOver, handleDragOver, handleDrop,
   handleCanvasDrop, resetDrag, isDragging,
-  undo, redo, importSchema, renamePage
+  undo, redo, importSchema, renamePage,
+  markClean
 } = store
 
 // 路由是模式的唯一真相来源：进入 /edit/:id就把store的模式同步为edit
 // 必须放在解构之后（setMode还没定义时调用会TDZ报错），且同步执行，避免首帧闪成运行时样式
 setMode('edit')
 
+/**
+ * 组件内守卫：离开编辑器时拦截
+ * 关键判断：去/view预览不算离开（还要回来继续编辑），其他跳转才询问
+ * 返回false取消导航：confirm通过后markClean，避免回来又被问一次
+ * to：要跳转的目标路由对象
+ */
+onBeforeRouteLeave((to) => {
+  if (!isDirty.value) return true
+  if (to.name === 'view') return true
+  // 弹出确认框
+  const ok = window.confirm('本机改动只备份在本机浏览器，尚未导出JSON，确定要离开吗？')
+  // ok = true点击确认离开：调用markClean()，把脏标记清掉
+  if (ok) markClean()
+  // 返回false取消导航
+  return ok
+})
+
 // 保留一个类型引用，避免 TS 报未使用（模板里 v-for 的 item.type 会用到推断）
 type _BlockType = BlockType
 
 /** 导出当前 schema 为 JSON 文件 */
 function exportSchema() {
+  // 把页面schema转成格式化、带换行缩进的JSON字符串，方便查看
+  // 把这个字符串包装成二进制对象，指定MIME类型为application/json
   const blob = new Blob([JSON.stringify(schema.value, null, 2)], { type: 'application/json' })
+  // 浏览器在内存生成一个临时blob:链接，指向这个Blob
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
+  // href绑定临时blob地址
   a.href = url
+  // 设置下载后的文件名
   a.download = 'blockstudio-page.json'
+  // 模拟点击，触发浏览器下载
   a.click()
+  // 用来释放由URL.createObjectURL创建的临时内存链接，避免内存泄漏
   URL.revokeObjectURL(url)
+  // 导出成功 = 已有备份，清掉脏标记
+  markClean()
 }
 
 /** 文件选择 → 读文本 → 交给 store 校验导入 */
@@ -138,7 +166,7 @@ onUnmounted(() => {
             ← 页面列表
           </RouterLink>
           <span class="mode-current">编辑器</span>
-          <RouterLink class="mode-link" :to="{ name: 'view', params: { id: pageId } }">
+          <RouterLink class="mode-link" :to="{ name: 'view', params: { id: pageId }, query: selectedId ? { block: selectedId } : undefined }">
             运行时预览 ↗
           </RouterLink>
         </div>
@@ -248,7 +276,7 @@ onUnmounted(() => {
       <aside class="panel right-panel">
         <PropertyPanel />
 
-        <div class="concept-box">
+        <!-- <div class="concept-box">
           <h2>本步覆盖的概念</h2>
           <ul class="concept-list">
             <li><b>UGC 安全</b><span>safeUrl 白名单 + 插值转义 + 导入校验</span></li>
@@ -256,7 +284,7 @@ onUnmounted(() => {
             <li><b>性能优化</b><span>v-memo + 不可变更新 + 图片懒加载</span></li>
             <li><b>向后兼容</b><span>v0→v1→v2 逐级迁移 + 坏数据降级</span></li>
           </ul>
-        </div>
+        </div> -->
       </aside>
 
     </div>
