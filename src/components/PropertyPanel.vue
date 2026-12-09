@@ -7,15 +7,30 @@
  * 注意它不 emit 任何事件，也不持有表单状态——
  * 表单值直接读 store 的 selectedBlock，改完立刻写回，没有「保存」按钮。
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useEditorStore } from '../stores/editor'
 import { BLOCK_FIELDS } from '../types/fields'
 import type { FieldSchema } from '../types/fields'
+import ImagePicker from './ImagePicker.vue'
+import { safeUrl } from '../utils/sanitize'
 
 const store = useEditorStore()
 // storeToRefs 保持 ref 的响应式；直接解构 store 会丢失响应性
 const { selectedBlock } = storeToRefs(store)
+
+/** 图库弹窗开关 */
+const pickerOpen = ref(false)
+
+/**
+ * 选图后写回 src。
+ * 选图是离散操作，不传 mergeKey —— 每次选图都单独记一步历史，撤销时能回到上一张。
+ */
+function onPickImage(url: string) {
+  const block = selectedBlock.value
+  if (!block) return
+  store.updateBlockProps(block.id, { src: url })
+}
 
 /** 当前块类型对应的字段配置 */
 const fields = computed<FieldSchema[]>(() =>
@@ -107,6 +122,28 @@ function update(key: string, raw: string | number) {
           @input="update(field.key, ($event.target as HTMLInputElement).value)"
         />
 
+        <!-- 图片地址：输入框 + 图库按钮 + 实时预览 -->
+        <div v-else-if="field.type === 'image-picker'" class="picker-field">
+          <div class="picker-row">
+            <input
+              :id="`f-${field.key}`"
+              type="text"
+              :value="valueOf(field.key)"
+              placeholder="https://… 或点右侧从图库选择"
+              @input="update(field.key, ($event.target as HTMLInputElement).value)"
+            />
+            <button type="button" class="picker-btn" @click="pickerOpen = true">图库</button>
+          </div>
+          <!-- 预览也过 safeUrl，和 ImageBlock 保持同一道防线 -->
+          <img
+            v-if="safeUrl(valueOf(field.key))"
+            class="picker-preview"
+            :src="safeUrl(valueOf(field.key))"
+            alt="图片预览"
+            loading="lazy"
+          />
+        </div>
+
         <!-- 普通文本（兜底） -->
         <input
           v-else
@@ -119,6 +156,10 @@ function update(key: string, raw: string | number) {
 
       <p class="hint-text">修改后画布实时更新，左侧 JSON 同步变化</p>
     </div>
+
+    <!-- 弹窗常驻，用 open 控制显隐，避免每次开关重建组件 -->
+    <!-- valueOf 可能返回数字（字段类型不定），统一转字符串给 current -->
+    <ImagePicker v-model:open="pickerOpen" :current="String(valueOf('src'))" @select="onPickImage" />
   </div>
 </template>
 
@@ -144,5 +185,18 @@ function update(key: string, raw: string | number) {
 }
 .field input[type="color"] { height: 36px; padding: 3px; cursor: pointer; }
 .field textarea { resize: vertical; line-height: 1.5; }
+.picker-field { display: grid; gap: 8px; }
+.picker-row { display: flex; gap: 6px; }
+.picker-row input { flex: 1; min-width: 0; }
+.picker-btn {
+  padding: 8px 12px; font-size: 12px; white-space: nowrap;
+  border: 1px solid #4338ca; border-radius: 6px;
+  background: rgba(99, 102, 241, .15); color: #c7d2fe;
+}
+.picker-btn:hover { background: rgba(99, 102, 241, .3); }
+.picker-preview {
+  width: 100%; max-height: 120px; object-fit: cover;
+  border-radius: 6px; border: 1px solid #334155;
+}
 .hint-text { font-size: 11px; color: #475569; margin: 4px 0 0; line-height: 1.6; }
 </style>

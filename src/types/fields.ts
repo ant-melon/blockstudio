@@ -16,7 +16,7 @@ export interface SelectOption {
 export interface FieldSchema {
   key: string                                   // 对应 block.props 里的键名
   label: string                                 // 界面显示的标签
-  type: 'text' | 'textarea' | 'number' | 'color' | 'select'
+  type: 'text' | 'textarea' | 'number' | 'color' | 'select' | 'image-picker'
   options?: SelectOption[]                      // select 类型的选项
 }
 
@@ -58,7 +58,8 @@ export const BLOCK_FIELDS: Record<BlockType, FieldSchema[]> = {
     }
   ],
   image: [
-    { key: 'src', label: '图片地址', type: 'text' },
+    // image-picker：输入框 + 「图库」按钮 + 实时预览，见 PropertyPanel / ImagePicker
+    { key: 'src', label: '图片地址', type: 'image-picker' },
     { key: 'alt', label: '替代文字', type: 'text' },
     { key: 'width', label: '宽度（px）', type: 'number' },
     { key: 'loading', label: '加载方式', type: 'select',
